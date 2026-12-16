@@ -38,7 +38,9 @@ interface GroqChatResponse {
     }
     delta?: {
       content?: string
+      reasoning?: string
     }
+    finish_reason?: string
   }>
 }
 
@@ -128,9 +130,9 @@ export function getAllConfiguredProviders(customModel?: string): ProviderEndpoin
   const gKeys = groqKeys()
   if (gKeys.length > 0) {
     const groqModels = [
-      customModel || process.env.GROQ_MODEL || 'qwen/qwen3.8-27b',
-      'qwen/qwen3.8-27b',
+      customModel || process.env.GROQ_MODEL || 'openai/gpt-oss-120b',
       'openai/gpt-oss-120b',
+      'qwen/qwen3.8-27b',
       'openai/gpt-oss-20b',
       'allam-2-7b',
     ].filter((m, i, a) => Boolean(m) && a.indexOf(m) === i)
@@ -152,13 +154,12 @@ export function getAllConfiguredProviders(customModel?: string): ProviderEndpoin
   const nKeys = nvidiaKeys()
   if (nKeys.length > 0) {
     const nvidiaModels = [
-      process.env.NVIDIA_MODEL || 'meta/llama-3.3-70b-instruct',
-      'meta/llama-3.3-70b-instruct',
-      'meta/llama-3.1-70b-instruct',
-      'meta/llama-3.1-8b-instruct',
-      'mistralai/mixtral-8x22b-instruct-v0.1',
-      'nvidia/llama-3.1-nemotron-70b-instruct',
+      process.env.NVIDIA_MODEL || 'meta/llama-3.2-11b-vision-instruct',
       'meta/llama-3.2-11b-vision-instruct',
+      'nvidia/llama-3.1-nemotron-70b-instruct',
+      'meta/llama-3.2-90b-vision-instruct',
+      'mistralai/mistral-large-2-instruct',
+      'mistralai/mistral-7b-instruct-v0.3',
     ].filter((m, i, a) => Boolean(m) && a.indexOf(m) === i)
 
     providers.push({
@@ -166,7 +167,7 @@ export function getAllConfiguredProviders(customModel?: string): ProviderEndpoin
       url: 'https://integrate.api.nvidia.com/v1/chat/completions',
       keys: nKeys,
       models: nvidiaModels,
-      maxTokensCap: 2048,
+      maxTokensCap: 4096,
       headers: (key: string) => ({
         Authorization: `Bearer ${key}`,
         'Content-Type': 'application/json',
@@ -342,10 +343,14 @@ export async function createChatCompletion(
   for (let round = 0; round < 3; round++) {
     for (const provider of providers) {
       const keys = getBalancedKeys(provider.name, provider.keys)
-      const maxTokens = Math.min(options.maxTokens || 4000, provider.maxTokensCap || 4096)
+      const maxTokens = Math.min(Math.max(options.maxTokens || 4000, 2048), provider.maxTokensCap || 4096)
 
       for (const model of provider.models) {
+        let skipModel = false
+
         for (const key of keys) {
+          if (skipModel) break
+
           // If on cooldown and we're not on the final desperation round, skip to next healthy key
           if (!isKeyHealthy(provider.name, key) && round < 2) {
             continue
@@ -373,24 +378,37 @@ export async function createChatCompletion(
               }
             )
 
-            const content = response.data.choices?.[0]?.message?.content?.trim()
+            const choice = response.data.choices?.[0]
+            const content = choice?.message?.content?.trim()
             if (content) {
               return content
+            }
+
+            // Fallback for reasoning models if content was empty
+            const reasoning = (choice?.message as any)?.reasoning?.trim()
+            if (!content && choice?.finish_reason === 'length') {
+              // Token cutoff occurred during reasoning phase -> switch to next model
+              skipModel = true
+              break
+            }
+            if (!content && reasoning) {
+              return reasoning
             }
           } catch (err: any) {
             const status = axios.isAxiosError(err) ? err.response?.status : undefined
 
             if (status === 429) {
-              // Rate limited -> cooldown for 35 seconds
+              // Rate limited -> cooldown for 35 seconds and try next key
               markKeyCooldown(provider.name, key, 35000)
               continue
             } else if (status === 401 || status === 403) {
-              // Invalid key / quota exhausted -> cooldown for 5 minutes
+              // Invalid key / quota exhausted -> cooldown for 5 minutes and try next key
               markKeyCooldown(provider.name, key, 300000)
               continue
             } else if (status === 400 || status === 404) {
-              // Model error / incompatible params -> try next model
-              continue
+              // Model error or unsupported endpoint -> skip model immediately across all keys
+              skipModel = true
+              break
             } else if (status && status >= 500) {
               // Provider error -> cooldown for 15 seconds
               markKeyCooldown(provider.name, key, 15000)
@@ -472,8 +490,17 @@ export function getLanguageInstruction(langCode?: string | null): string {
 function extractJson<T = any>(content: string): T {
   let clean = content.trim()
   
-  // Remove markdown code fences if wrapped entirely
-  clean = clean.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim()
+  // Strip reasoning blocks emitted by thinking/reasoning models (e.g. gpt-oss, deepseek)
+  clean = clean.replace(/<think>[\s\S]*?<\/think>/gi, '').trim()
+  clean = clean.replace(/<thought>[\s\S]*?<\/thought>/gi, '').trim()
+
+  // Extract from markdown code fences if present anywhere in text
+  const fenceMatch = clean.match(/```(?:json)?\s*([\s\S]*?)\s*```/i)
+  if (fenceMatch && fenceMatch[1]) {
+    clean = fenceMatch[1].trim()
+  } else {
+    clean = clean.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim()
+  }
 
   // Find object bounds
   const firstBrace = clean.indexOf('{')
@@ -1262,6 +1289,7 @@ export interface VideoCandidateInfo {
   durationSec?: number
   views?: number
   channel?: string
+  snippet?: string
 }
 
 export async function verifyAndSelectBestVideo(
@@ -1270,46 +1298,57 @@ export async function verifyAndSelectBestVideo(
   topic: string,
   description: string,
   candidates: VideoCandidateInfo[],
-  language?: string
+  language?: string,
+  options: { phase?: string; strictLanguage?: boolean } = {}
 ): Promise<{ selectedIndex: number; reason: string } | null> {
   if (!candidates || candidates.length === 0) return null
 
   const langObj = getLanguage(language)
+  const isRegional = langObj.code !== 'en'
+  const strictLang = Boolean(options.strictLanguage && isRegional)
+
   const candidateListStr = candidates.map(c => {
-    const dur = c.durationSec && c.durationSec > 0 ? `${Math.floor(c.durationSec / 60)}m` : 'unknown duration'
+    const dur = c.durationSec && c.durationSec > 0 ? `${Math.floor(c.durationSec / 60)}m${c.durationSec % 60}s` : 'unknown duration'
     const v = c.views && c.views > 0 ? `${c.views.toLocaleString()} views` : 'views unlisted'
-    return `[ID: ${c.id}] Title: "${c.title}" | Channel: "${c.channel || 'Unknown'}" | Duration: ${dur} | Views: ${v}`
+    const snip = c.snippet ? ` | Summary: "${c.snippet.slice(0, 180)}"` : ''
+    return `[ID: ${c.id}] Title: "${c.title}" | Channel: "${c.channel || 'Unknown'}" | Duration: ${dur} | Views: ${v}${snip}`
   }).join('\n')
 
+  const languageRule = strictLang
+    ? `3. STRICT LANGUAGE REQUIREMENT (${langObj.name}):
+   - You MUST ONLY select a video that is actually spoken/taught in ${langObj.name} (${langObj.nativeName}) — look for "${langObj.name}", native ${langObj.script} script, or bilingual "${langObj.name}" indicators in the title, channel, or summary.
+   - DO NOT select a pure English video when searching for ${langObj.name}. If NONE of the candidates are genuinely in ${langObj.name} AND relevant to the exact topic, return selectedCandidateId: -1.`
+    : `3. LANGUAGE & CLARITY:
+   - Prefer clear, well-structured tutorials in ${langObj.name}.`
+
   const prompt = `You are an expert AI educational content verifier and curator.
-Your task is to review, compare, and select the single BEST YouTube video for a student's daily lesson.
+Your task is to review, compare, and select the single BEST YouTube video that accurately teaches a student's exact roadmap lesson.
 
 Student Learning Context:
-- Main Subject/Goal: "${goalTitle}"
-- Category: "${category || 'General'}"
-- Today's Lesson Topic: "${topic}"
-- Lesson Scope / Focus: "${description}"
-- Learner's Language: "${langObj.name}" (${langObj.nativeName})
+- Main Subject/Roadmap Goal: "${goalTitle}"
+- Category: "${category || 'General'}"${options.phase ? `\n- Roadmap Phase/Module: "${options.phase}"` : ''}
+- Today's Exact Lesson Title: "${topic}"
+- Lesson Scope / Focus: "${description || topic}"
+- Target Video Language: "${langObj.name}" (${langObj.nativeName})
 
 Found Candidate Videos from YouTube:
 ${candidateListStr}
 
-CRITICAL RULES FOR COMPARISON & DISAMBIGUATION:
-1. STRICT DOMAIN & RELEVANCE VERIFICATION:
-   - Ensure the video belongs to the exact subject domain of "${goalTitle}" (${category}).
-   - DISAMBIGUATION EXAMPLE: If the goal is "Cloud Computing", you MUST REJECT videos about meteorological weather clouds, rainfall, UPSC/IAS geography lectures, or climate science. Only accept Cloud Computing / AWS / Azure / GCP / Server architecture tutorials.
-   - If the goal is "Python Programming", you MUST REJECT videos about biological snakes or reptiles.
-   - If the candidate is off-topic, spam, clickbait, or a different subject entirely, DO NOT SELECT IT.
-2. PEDAGOGICAL QUALITY:
-   - Prefer comprehensive, clear tutorials with genuine educational value over 30-second shorts or unrelated exam coaching.
-3. LANGUAGE PREFERENCE:
-   - If learner's language is "${langObj.name}" (and not English), prioritize high-quality tutorials in "${langObj.name}" or bilingual tech channels. If none exist in the candidates, choose the best English tutorial.
-4. If ALL candidates are irrelevant, off-topic, or low quality, return selectedCandidateId: -1.
+CRITICAL RULES FOR VERIFICATION & DISAMBIGUATION:
+1. EXACT CURRICULUM TITLE & TOPIC MATCH:
+   - The video's title and content MUST specifically and directly teach "${topic}" within the domain of "${goalTitle}" (${category}).
+   - Reject domain collisions: e.g., "Cloud Computing" != weather clouds/UPSC geography; "Python" != snakes; "React" != reaction videos; "Rust" != Rust gameplay; "Java" != Minecraft/coffee; "Go" != travel/board game.
+   - Reject generic multi-hour "Full Course / One Shot" compilations or unrelated chapters when a focused tutorial specifically matching "${topic}" is available (unless "${topic}" itself is an overview/introduction).
+   - Do NOT pick an unrelated topic, motivational reel, news clip, or generic promo just because it shares one keyword.
+2. BEST TUTORIAL QUALITY:
+   - Among candidates that accurately match "${topic}", select the single BEST video: clear pedagogy, focused length (typically 4–45 minutes), strong engagement/views, and credible educational channel — never Shorts (< 90s) or clickbait.
+${languageRule}
+4. STRICT REJECTION: If ALL candidates are off-topic, misleading, wrong-domain${strictLang ? `, or not in ${langObj.name}` : ''}, return selectedCandidateId: -1.
 
 Respond ONLY with a valid JSON object in this exact format:
 {
-  "selectedCandidateId": <integer: 1-based ID from the candidate list, or -1 if all are off-topic>,
-  "reason": "1 sentence explanation of why this video was chosen and verified"
+  "selectedCandidateId": <integer: 1-based ID from the candidate list, or -1 if none qualify>,
+  "reason": "1 sentence explanation of why this video accurately matches the lesson and language"
 }`
 
   try {
@@ -1322,13 +1361,13 @@ Respond ONLY with a valid JSON object in this exact format:
       if (parsed.selectedCandidateId >= 1 && parsed.selectedCandidateId <= candidates.length) {
         return {
           selectedIndex: parsed.selectedCandidateId - 1,
-          reason: parsed.reason || 'Verified as relevant tutorial',
+          reason: parsed.reason || 'Verified as accurate lesson tutorial',
         }
       }
       if (parsed.selectedCandidateId === -1) {
         return {
           selectedIndex: -1,
-          reason: parsed.reason || 'All candidates were off-topic or irrelevant',
+          reason: parsed.reason || 'No candidates matched the lesson topic and language requirements',
         }
       }
     }
@@ -1371,7 +1410,7 @@ Be concise, warm, highly knowledgeable, practical, and encouraging.${goalContext
     model,
     messages: [{ role: 'system', content: systemPrompt }, ...messages],
     temperature: 0.7,
-    max_tokens: 600,
+    max_tokens: 2048,
     top_p: 0.95,
     stream: true,
   })
@@ -1388,7 +1427,10 @@ Be concise, warm, highly knowledgeable, practical, and encouraging.${goalContext
     for (const provider of providers) {
       const keys = getBalancedKeys(provider.name, provider.keys)
       for (const model of provider.models) {
+        let skipModel = false
+
         for (const key of keys) {
+          if (skipModel) break
           if (!isKeyHealthy(provider.name, key) && round === 0) {
             continue
           }
@@ -1413,6 +1455,10 @@ Be concise, warm, highly knowledgeable, practical, and encouraging.${goalContext
               markKeyCooldown(provider.name, key, 35000)
             } else if (res.status === 401 || res.status === 403) {
               markKeyCooldown(provider.name, key, 300000)
+            } else if (res.status === 400 || res.status === 404) {
+              // Invalid model or parameter -> skip this model across all keys
+              skipModel = true
+              break
             } else if (res.status >= 500) {
               markKeyCooldown(provider.name, key, 15000)
             }
@@ -1434,12 +1480,16 @@ Be concise, warm, highly knowledgeable, practical, and encouraging.${goalContext
   const decoder = new TextDecoder()
   const encoder = new TextEncoder()
   let buffer = ''
+  let totalTokensEmitted = 0
 
   return new ReadableStream<Uint8Array>({
     async pull(controller) {
       while (true) {
         const { done, value } = await reader.read()
         if (done) {
+          if (totalTokensEmitted === 0) {
+            controller.enqueue(encoder.encode("I'm here to help you learn! What topic would you like to explore?"))
+          }
           controller.close()
           return
         }
@@ -1453,6 +1503,9 @@ Be concise, warm, highly knowledgeable, practical, and encouraging.${goalContext
           if (!trimmed.startsWith('data:')) continue
           const data = trimmed.slice(5).trim()
           if (data === '[DONE]') {
+            if (totalTokensEmitted === 0) {
+              controller.enqueue(encoder.encode("I'm here to help you learn! What topic would you like to explore?"))
+            }
             controller.close()
             return
           }
@@ -1461,6 +1514,7 @@ Be concise, warm, highly knowledgeable, practical, and encouraging.${goalContext
             const token = json.choices?.[0]?.delta?.content
             if (token) {
               controller.enqueue(encoder.encode(token))
+              totalTokensEmitted++
               enqueuedAny = true
             }
           } catch {
@@ -1510,7 +1564,7 @@ Be concise, warm, highly knowledgeable, practical, and encouraging.${goalContext
     ],
     {
       temperature: 0.7,
-      maxTokens: 500,
+      maxTokens: 1500,
     }
   )
 
