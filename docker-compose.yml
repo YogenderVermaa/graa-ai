@@ -1,17 +1,91 @@
-version: '3.8'
-
 services:
-  app:
+  postgres:
+    image: pgvector/pgvector:pg16
+    container_name: graa-ai-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      POSTGRES_DB: ${POSTGRES_DB:-graaai}
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - pgvector_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-graaai}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  embedding-service:
     build:
-      context: .
+      context: ./embedding-service
       dockerfile: Dockerfile
-    image: graa-ai:latest
-    container_name: graa-ai-app
-    restart: always
+    container_name: graa-ai-embeddings
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8001:8001"
+    env_file:
+      - path: ./embedding-service/.env
+        required: false
+    environment:
+      PORT: 8001
+      EMBEDDING_PROVIDER: ${EMBEDDING_PROVIDER:-local}
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-sentence-transformers/all-MiniLM-L6-v2}
+      EMBEDDING_DIM: ${EMBEDDING_DIM:-384}
+      EMBEDDING_SERVICE_API_KEY: ${EMBEDDING_SERVICE_API_KEY:-}
+      CORS_ORIGINS: http://localhost:4000,http://localhost:3000
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: graa-ai-backend
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      embedding-service:
+        condition: service_started
+    ports:
+      - "4000:4000"
+    env_file:
+      - path: ./backend/.env
+        required: false
+    environment:
+      NODE_ENV: production
+      PORT: 4000
+      DATABASE_URL: ${DATABASE_URL:-postgresql://postgres:postgres@postgres:5432/graaai}
+      EMBEDDING_SERVICE_URL: http://embedding-service:8001
+      EMBEDDING_SERVICE_API_KEY: ${EMBEDDING_SERVICE_API_KEY:-}
+      FRONTEND_URL: http://localhost:3000
+      CORS_ORIGINS: http://localhost:3000
+      JWT_SECRET: ${JWT_SECRET:-change-me-jwt-secret-min-32-characters}
+      INTERNAL_AUTH_SECRET: ${INTERNAL_AUTH_SECRET:-change-me-internal-secret-min-32-chars}
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      args:
+        NEXT_PUBLIC_BACKEND_URL: ${NEXT_PUBLIC_BACKEND_URL:-http://localhost:4000}
+    container_name: graa-ai-frontend
+    restart: unless-stopped
+    depends_on:
+      - backend
     ports:
       - "3000:3000"
     env_file:
-      - .env
+      - path: ./frontend/.env
+        required: false
     environment:
-      - NODE_ENV=production
-      - PORT=3000
+      NODE_ENV: production
+      PORT: 3000
+      BACKEND_URL: http://backend:4000
+      NEXT_PUBLIC_BACKEND_URL: ${NEXT_PUBLIC_BACKEND_URL:-http://localhost:4000}
+      NEXTAUTH_URL: http://localhost:3000
+      NEXTAUTH_SECRET: ${NEXTAUTH_SECRET:-change-me-nextauth-secret-min-32-chars}
+      INTERNAL_AUTH_SECRET: ${INTERNAL_AUTH_SECRET:-change-me-internal-secret-min-32-chars}
+
+volumes:
+  pgvector_data:

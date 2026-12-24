@@ -1,18 +1,18 @@
 # dependencies
-/node_modules
+node_modules/
 /.pnp
 .pnp.*
 
 # next.js
-/.next/
-/out/
-/build
+.next/
+out/
+build/
 
 # local embedding model cache (downloaded at runtime)
-/.cache/
+.cache/
 
 # production
-/dist
+dist/
 
 # env files (NEVER commit secrets)
 .env
@@ -20,10 +20,16 @@
 .env*.local
 .env.development
 .env.production
+frontend/.env*
+!frontend/.env.example
+backend/.env*
+!backend/.env.example
+embedding-service/.env*
+!embedding-service/.env.example
 
 # prisma
-/prisma/*.db
-/prisma/migrations/dev.db*
+prisma/*.db
+prisma/migrations/dev.db*
 
 # debug
 npm-debug.log*
