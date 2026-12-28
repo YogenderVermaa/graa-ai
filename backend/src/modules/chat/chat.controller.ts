@@ -9,6 +9,7 @@ import type { AuthUser } from '../../common/types/auth-user.type';
 import { PrismaService } from '../../database/prisma.service';
 import { AiService } from '../../shared/ai.service';
 import { RagService } from '../../shared/rag.service';
+import { UserAiKeyService } from '../../shared/user-ai-key.service';
 import { ChatRequestDto } from './dto/chat.dto';
 
 @ApiTags('Chat (RAG)')
@@ -20,6 +21,7 @@ export class ChatController {
     private readonly prisma: PrismaService,
     private readonly rag: RagService,
     private readonly ai: AiService,
+    private readonly userAiKey: UserAiKeyService,
   ) {}
 
   @Post()
@@ -51,8 +53,11 @@ export class ChatController {
       }
     }
 
+    const userKey = await this.userAiKey.getDecryptedKey(user.id);
     const stream = await this.ai.openMentorChatStream(body.messages, augmentedContext, {
       language: targetLanguage,
+      apiKey: userKey?.apiKey,
+      userProvider: userKey?.provider,
     });
 
     res.setHeader('Content-Type', 'text/plain; charset=utf-8');
