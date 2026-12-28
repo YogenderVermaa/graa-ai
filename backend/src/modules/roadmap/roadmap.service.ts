@@ -4,6 +4,7 @@ import type { AuthUser } from '../../common/types/auth-user.type';
 import { PrismaService } from '../../database/prisma.service';
 import { AiService } from '../../shared/ai.service';
 import { RoadmapAccessService } from '../../shared/roadmap-access.service';
+import { UserAiKeyService } from '../../shared/user-ai-key.service';
 import { GenerateRoadmapDto } from './dto/generate-roadmap.dto';
 import { RoadmapModel } from './roadmap.model';
 
@@ -14,6 +15,7 @@ export class RoadmapService {
     private readonly ai: AiService,
     private readonly roadmapAccess: RoadmapAccessService,
     private readonly prisma: PrismaService,
+    private readonly userAiKey: UserAiKeyService,
   ) {}
 
   async generate(user: AuthUser, dto: GenerateRoadmapDto) {
@@ -39,6 +41,7 @@ export class RoadmapService {
         ? getLanguage(prefs.primaryLanguage).code
         : rawLang;
 
+    const userKey = await this.userAiKey.getDecryptedKey(user.id);
     const draft = await this.ai.generateRoadmapDraft(
       dto.prompt.trim(),
       dto.roadmap,
@@ -48,6 +51,8 @@ export class RoadmapService {
         skillLevel: typeof dto.skillLevel === 'string' ? dto.skillLevel : null,
         model: typeof dto.model === 'string' ? dto.model : undefined,
         language: targetLanguage,
+        apiKey: userKey?.apiKey,
+        userProvider: userKey?.provider,
       },
     );
 

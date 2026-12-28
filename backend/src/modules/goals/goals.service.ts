@@ -5,6 +5,7 @@ import type { AuthUser } from '../../common/types/auth-user.type';
 import { PrismaService } from '../../database/prisma.service';
 import { AiService, DailyTaskItem, MilestoneItem, ResourceItem } from '../../shared/ai.service';
 import { RoadmapAccessService } from '../../shared/roadmap-access.service';
+import { UserAiKeyService } from '../../shared/user-ai-key.service';
 import { CreateGoalDto } from './dto/create-goal.dto';
 import { UpdateGoalDto } from './dto/update-goal.dto';
 import { GoalsModel } from './goals.model';
@@ -23,6 +24,7 @@ export class GoalsService {
     private readonly roadmapAccess: RoadmapAccessService,
     private readonly prisma: PrismaService,
     private readonly logger: AppLogger,
+    private readonly userAiKey: UserAiKeyService,
   ) {}
 
   async list(userId: string) {
@@ -73,13 +75,14 @@ export class GoalsService {
     let durationDays = this.ai.clampDuration(dto.durationDays);
 
     if (milestones.length === 0) {
+      const userKey = await this.userAiKey.getDecryptedKey(user.id);
       const generated = await this.ai.analyzeGoalAndGenerateMilestones(
         title,
         description,
         category,
         dto.targetDate || undefined,
         undefined,
-        { durationDays, skillLevel, language },
+        { durationDays, skillLevel, language, apiKey: userKey?.apiKey, userProvider: userKey?.provider },
       );
       milestones = generated.milestones;
       resources = generated.resources;
