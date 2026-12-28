@@ -56,6 +56,7 @@ export interface RoadmapOptions {
   skillLevel?: string | null;
   language?: string | null;
   apiKey?: string;
+  userProvider?: string;
   model?: string;
 }
 
@@ -313,22 +314,123 @@ export class AiService {
     return `Target Language Requirement: Output all titles, descriptions, lesson text, explanations, instructions, and advice in ${lang.name} (${lang.nativeName} script). Keep code syntax, variable names, keywords, and technical terminology in standard format.`;
   }
 
+  private buildUserProvider(providerName: string, apiKey: string, customModel?: string): ProviderEndpoint | null {
+    const cleanKey = apiKey?.trim();
+    if (!cleanKey) return null;
+    const key = providerName.toLowerCase();
+
+    if (key === 'groq') {
+      return {
+        name: 'UserGroq',
+        url: 'https://api.groq.com/openai/v1/chat/completions',
+        keys: [cleanKey],
+        models: [
+          customModel || process.env.GROQ_MODEL || 'openai/gpt-oss-120b',
+          'openai/gpt-oss-120b',
+          'llama-3.3-70b-versatile',
+          'openai/gpt-oss-20b',
+        ].filter((m, i, a) => Boolean(m) && a.indexOf(m) === i),
+        maxTokensCap: 4096,
+        headers: (k) => ({ Authorization: `Bearer ${k}`, 'Content-Type': 'application/json' }),
+      };
+    }
+
+    if (key === 'gemini') {
+      return {
+        name: 'UserGemini',
+        url: 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions',
+        keys: [cleanKey],
+        models: [customModel || 'gemini-2.0-flash', 'gemini-1.5-flash'].filter((m, i, a) => Boolean(m) && a.indexOf(m) === i),
+        maxTokensCap: 4000,
+        headers: (k) => ({ Authorization: `Bearer ${k}`, 'Content-Type': 'application/json' }),
+      };
+    }
+
+    if (key === 'openrouter') {
+      return {
+        name: 'UserOpenRouter',
+        url: 'https://openrouter.ai/api/v1/chat/completions',
+        keys: [cleanKey],
+        models: [
+          customModel || 'meta-llama/llama-3.3-70b-instruct:free',
+          'google/gemini-2.0-flash-exp:free',
+          'mistralai/mistral-7b-instruct:free',
+        ].filter((m, i, a) => Boolean(m) && a.indexOf(m) === i),
+        maxTokensCap: 4000,
+        headers: (k) => ({
+          Authorization: `Bearer ${k}`,
+          'Content-Type': 'application/json',
+          'HTTP-Referer': 'https://graa.ai',
+          'X-Title': 'Graa AI',
+        }),
+      };
+    }
+
+    return null;
+  }
+
+  /**
+   * Validates a user-supplied API key against the provider's lightweight /models endpoint (0 tokens).
+   */
+  async validateApiKey(provider: 'groq' | 'gemini' | 'openrouter', apiKey: string): Promise<{ valid: true }> {
+    const cleanKey = apiKey.trim();
+    const endpoints: Record<'groq' | 'gemini' | 'openrouter', { url: string; headers: Record<string, string> }> = {
+      groq: {
+        url: 'https://api.groq.com/openai/v1/models',
+        headers: { Authorization: `Bearer ${cleanKey}` },
+      },
+      gemini: {
+        url: 'https://generativelanguage.googleapis.com/v1beta/openai/models',
+        headers: { Authorization: `Bearer ${cleanKey}` },
+      },
+      openrouter: {
+        url: 'https://openrouter.ai/api/v1/key',
+        headers: { Authorization: `Bearer ${cleanKey}` },
+      },
+    };
+
+    const cfg = endpoints[provider];
+    try {
+      const res = await axios.get(cfg.url, { headers: cfg.headers, timeout: 10000 });
+      if (res.status >= 200 && res.status < 300) {
+        return { valid: true };
+      }
+      throw new Error(`Provider rejected key with status ${res.status}`);
+    } catch (err: any) {
+      const status = axios.isAxiosError(err) ? err.response?.status : undefined;
+      if (status === 401 || status === 403) {
+        throw new Error(`Invalid ${provider.toUpperCase()} API key. Please check that you copied the complete active key.`);
+      }
+      if (status === 429) {
+        // Key exists and authenticated, just temporarily rate-limited
+        return { valid: true };
+      }
+      throw new Error(`Could not verify your ${provider.toUpperCase()} key right now. Please try again in a moment.`);
+    }
+  }
+
   async createChatCompletion(
     messages: ChatMessage[],
     options: {
       maxTokens: number;
       temperature: number;
       apiKey?: string;
+      userProvider?: string;
       model?: string;
       responseFormat?: { type: 'json_object' };
     },
   ): Promise<string> {
     const providers = this.getAllConfiguredProviders(options.model);
-    if (providers.length === 0) {
-      throw new Error('No AI provider API key is configured. Please add GROQ_API_KEY or NVIDIA_API_KEY to .env.');
-    }
     if (options.apiKey) {
-      providers[0].keys = [options.apiKey];
+      const userEp = this.buildUserProvider(options.userProvider || 'groq', options.apiKey, options.model);
+      if (userEp) {
+        providers.unshift(userEp);
+      } else if (providers.length > 0) {
+        providers[0].keys = [options.apiKey];
+      }
+    }
+    if (providers.length === 0) {
+      throw new Error('No AI provider API key is configured. Add your API key in Profile or set GROQ_API_KEY.');
     }
 
     for (let round = 0; round < 3; round++) {
@@ -354,7 +456,7 @@ export class AiService {
                 top_p: 0.95,
                 stream: false,
               };
-              if (options.responseFormat && provider.name.toLowerCase() === 'groq') {
+              if (options.responseFormat && provider.name.toLowerCase().includes('groq')) {
                 payload.response_format = options.responseFormat;
               }
               const response = await axios.post(provider.url, payload, { headers, timeout: 45000 });
@@ -678,7 +780,7 @@ Respond ONLY with a valid JSON object in the exact format below. Infer a concise
 Generate exactly 4-6 milestones and 3-5 resources. The "days" array must cover the daily progression in order. Every day title must be UNIQUE.`,
         },
       ],
-      { temperature: 0.6, maxTokens: 6000, apiKey, model },
+      { temperature: 0.6, maxTokens: 6000, apiKey, userProvider: options.userProvider, model },
     );
 
     const draft = this.normalizeDraft(this.extractJson<RoadmapDraft>(content), durationDays);
@@ -765,6 +867,7 @@ Respond ONLY with a valid JSON object matching:
       temperature: 0.5,
       maxTokens: 5000,
       apiKey,
+      userProvider: options.userProvider,
       model,
       responseFormat: { type: 'json_object' },
     });
@@ -782,7 +885,7 @@ Respond ONLY with a valid JSON object matching:
     category: string,
     targetDate?: string,
     learningStyle?: string,
-    options: { durationDays?: number | null; skillLevel?: string | null; language?: string | null } = {},
+    options: { durationDays?: number | null; skillLevel?: string | null; language?: string | null; apiKey?: string; userProvider?: string } = {},
   ) {
     const prompt = [
       `Goal: ${goalTitle}`,
@@ -795,6 +898,8 @@ Respond ONLY with a valid JSON object matching:
       durationDays: options.durationDays ?? null,
       skillLevel: options.skillLevel ?? null,
       language: options.language ?? null,
+      apiKey: options.apiKey,
+      userProvider: options.userProvider,
     });
 
     return {
@@ -1071,7 +1176,7 @@ Respond ONLY with JSON: { "selectedCandidateId": <1-based ID or -1>, "reason": "
   async openMentorChatStream(
     messages: { role: 'user' | 'assistant'; content: string }[],
     goalContext?: string,
-    options: { apiKey?: string; model?: string; language?: string } = {},
+    options: { apiKey?: string; userProvider?: string; model?: string; language?: string } = {},
   ): Promise<ReadableStream<Uint8Array>> {
     const langObj = getLanguage(options.language);
     const languageClause =
@@ -1095,7 +1200,14 @@ IDENTITY & PRIVACY RULES:
 Be concise, warm, highly knowledgeable, practical, and encouraging.${goalContext ? `\n\nCurrent context for this learner:\n${goalContext}` : ''}${languageClause}`;
 
     const providers = this.getAllConfiguredProviders(options.model);
-    if (options.apiKey && providers.length > 0) providers[0].keys = [options.apiKey];
+    if (options.apiKey) {
+      const userEp = this.buildUserProvider(options.userProvider || 'groq', options.apiKey, options.model);
+      if (userEp) {
+        providers.unshift(userEp);
+      } else if (providers.length > 0) {
+        providers[0].keys = [options.apiKey];
+      }
+    }
     if (providers.length === 0) throw new Error('No AI provider is configured');
 
     let upstream: Response | null = null;
