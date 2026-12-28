@@ -1,9 +1,11 @@
-import { Body, Controller, Get, Patch, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpCode, Patch, Post, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
+import { Throttle } from '@nestjs/throttler';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { OtpVerifiedGuard } from '../../common/guards/otp-verified.guard';
 import type { AuthUser } from '../../common/types/auth-user.type';
+import { SaveAiKeyDto } from './dto/ai-key.dto';
 import { UpdateProfileDto } from './dto/update-profile.dto';
 import { ProfileService } from './profile.service';
 import { ProfileView } from './profile.view';
@@ -24,5 +26,32 @@ export class ProfileController {
   @Patch()
   async updateProfile(@CurrentUser() user: AuthUser, @Body() dto: UpdateProfileDto) {
     return this.profileService.updateProfile(user.id, dto);
+  }
+
+  @Get('ai-key')
+  async getAiKeyStatus(@CurrentUser() user: AuthUser) {
+    const meta = await this.profileService.getAiKeyStatus(user.id);
+    return ProfileView.aiKeyStatus(meta);
+  }
+
+  @Post('ai-key')
+  @HttpCode(200)
+  @Throttle({ default: { limit: 10, ttl: 60_000 } })
+  async saveAiKey(@CurrentUser() user: AuthUser, @Body() dto: SaveAiKeyDto) {
+    const saved = await this.profileService.saveAiKey(user.id, dto);
+    return ProfileView.aiKeyStatus(saved);
+  }
+
+  @Delete('ai-key')
+  async removeAiKey(@CurrentUser() user: AuthUser) {
+    const cleared = await this.profileService.removeAiKey(user.id);
+    return ProfileView.aiKeyStatus(cleared);
+  }
+
+  @Post('ai-key/skip')
+  @HttpCode(200)
+  async skipAiKey(@CurrentUser() user: AuthUser) {
+    const skipped = await this.profileService.skipAiKey(user.id);
+    return ProfileView.aiKeyStatus(skipped);
   }
 }
