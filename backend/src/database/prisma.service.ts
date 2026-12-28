@@ -35,6 +35,10 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
         await this.$executeRawUnsafe(`ALTER TABLE "User" ADD COLUMN IF NOT EXISTS "language" TEXT DEFAULT 'en';`);
         await this.$executeRawUnsafe(`ALTER TABLE "User" ADD COLUMN IF NOT EXISTS "learningStyle" TEXT;`);
         await this.$executeRawUnsafe(`ALTER TABLE "User" ADD COLUMN IF NOT EXISTS "primaryLanguage" TEXT;`);
+        await this.$executeRawUnsafe(`ALTER TABLE "User" ADD COLUMN IF NOT EXISTS "aiProvider" TEXT;`);
+        await this.$executeRawUnsafe(`ALTER TABLE "User" ADD COLUMN IF NOT EXISTS "aiApiKeyEnc" TEXT;`);
+        await this.$executeRawUnsafe(`ALTER TABLE "User" ADD COLUMN IF NOT EXISTS "aiKeyHint" TEXT;`);
+        await this.$executeRawUnsafe(`ALTER TABLE "User" ADD COLUMN IF NOT EXISTS "aiKeySkipped" BOOLEAN NOT NULL DEFAULT false;`);
         await this.$executeRawUnsafe(`
           DO $$ BEGIN
             CREATE TYPE "UserRole" AS ENUM ('USER', 'ADMIN');
