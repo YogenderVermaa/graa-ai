@@ -15,6 +15,10 @@ export class ProfileModel {
         learningStyle: true,
         language: true,
         primaryLanguage: true,
+        aiProvider: true,
+        aiKeyHint: true,
+        aiKeySkipped: true,
+        aiApiKeyEnc: true,
         role: true,
         createdAt: true,
         _count: { select: { goals: true } },
@@ -32,6 +36,37 @@ export class ProfileModel {
     return this.prisma.user.findUnique({
       where: { id: userId },
       select: { primaryLanguage: true, language: true },
+    });
+  }
+
+  findAiKeyMeta(userId: string) {
+    return this.prisma.user.findUnique({
+      where: { id: userId },
+      select: { aiProvider: true, aiKeyHint: true, aiKeySkipped: true, aiApiKeyEnc: true },
+    });
+  }
+
+  saveAiKey(userId: string, data: { aiProvider: string; aiApiKeyEnc: string; aiKeyHint: string }) {
+    return this.prisma.user.update({
+      where: { id: userId },
+      data: { ...data, aiKeySkipped: false },
+      select: { aiProvider: true, aiKeyHint: true, aiKeySkipped: true },
+    });
+  }
+
+  clearAiKey(userId: string) {
+    return this.prisma.user.update({
+      where: { id: userId },
+      data: { aiProvider: null, aiApiKeyEnc: null, aiKeyHint: null },
+      select: { aiProvider: true, aiKeyHint: true, aiKeySkipped: true },
+    });
+  }
+
+  skipAiKey(userId: string) {
+    return this.prisma.user.update({
+      where: { id: userId },
+      data: { aiKeySkipped: true },
+      select: { aiProvider: true, aiKeyHint: true, aiKeySkipped: true },
     });
   }
 
