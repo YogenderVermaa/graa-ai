@@ -21,6 +21,7 @@ import { PrismaService } from '../../database/prisma.service';
 import { AiService } from '../../shared/ai.service';
 import { CurriculumParserService } from '../../shared/curriculum-parser.service';
 import { RoadmapAccessService } from '../../shared/roadmap-access.service';
+import { UserAiKeyService } from '../../shared/user-ai-key.service';
 import { GOAL_SELECT } from '../goals/goals.model';
 import { ParseCurriculumDto } from './dto/curriculum.dto';
 
@@ -38,6 +39,7 @@ export class CurriculumController {
     private readonly ai: AiService,
     private readonly prisma: PrismaService,
     private readonly roadmapAccess: RoadmapAccessService,
+    private readonly userAiKey: UserAiKeyService,
   ) {}
 
   @Post('parse')
@@ -104,10 +106,13 @@ export class CurriculumController {
         ? getLanguage(dbUser.primaryLanguage).code
         : requestedLang;
 
+    const userKey = await this.userAiKey.getDecryptedKey(user.id);
     const roadmap = await this.ai.generateRoadmapFromCurriculum(extractedText, dbUser?.learningStyle || undefined, {
       durationDays: durationDays && Number.isFinite(durationDays) ? durationDays : null,
       skillLevel: skillLevel || null,
       language: effectiveLanguage,
+      apiKey: userKey?.apiKey,
+      userProvider: userKey?.provider,
     });
 
     const cleanMilestones = (roadmap.milestones || [])
