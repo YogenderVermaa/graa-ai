@@ -9,6 +9,8 @@ import GoalCard from '@/components/GoalCard'
 import NewGoalModal from '@/components/NewGoalModal'
 import CurriculumUploadModal from '@/components/CurriculumUploadModal'
 import RoadmapLockModal, { type RoadmapAccessState } from '@/components/RoadmapLockModal'
+import ByokOnboardingModal from '@/components/ByokOnboardingModal'
+import type { AiKeyStatus } from '@/components/ByokSetupCard'
 import EmptyRoadmapBuilder from '@/components/EmptyRoadmapBuilder'
 import AppNav from '@/components/AppNav'
 import type { Goal, Milestone } from '@/types/goal'
@@ -24,13 +26,15 @@ function greeting() {
 export default function Dashboard() {
   const { data: session, status } = useSession()
   const router = useRouter()
-  const { t } = useTranslation()
+  const { t, isLanguageModalOpen } = useTranslation()
   const [goals, setGoals] = useState<Goal[]>([])
   const [loading, setLoading] = useState(true)
   const [showNewGoal, setShowNewGoal] = useState(false)
   const [showCurriculumModal, setShowCurriculumModal] = useState(false)
   const [showLockModal, setShowLockModal] = useState(false)
   const [roadmapAccess, setRoadmapAccess] = useState<RoadmapAccessState | null>(null)
+  const [aiKeyStatus, setAiKeyStatus] = useState<AiKeyStatus | null>(null)
+  const [showByokModal, setShowByokModal] = useState(false)
 
   const refreshRoadmapAccess = useCallback(async () => {
     try {
@@ -56,6 +60,13 @@ export default function Dashboard() {
       apiFetch('/api/roadmap-requests', { signal: controller.signal }).then(async res => {
         if (res.ok) setRoadmapAccess(await res.json())
       }),
+      apiFetch('/api/profile/ai-key', { signal: controller.signal }).then(async res => {
+        if (res.ok) {
+          const d = (await res.json()) as AiKeyStatus
+          setAiKeyStatus(d)
+          if (!d.hasKey && !d.skipped) setShowByokModal(true)
+        }
+      }).catch(() => {}),
     ])
       .catch(error => {
         if (!(error instanceof DOMException && error.name === 'AbortError')) console.error('Failed to fetch goals', error)
@@ -273,6 +284,12 @@ export default function Dashboard() {
           onSubmitted={refreshRoadmapAccess}
         />
       )}
+      <ByokOnboardingModal
+        isOpen={!loading && !isLanguageModalOpen && showByokModal && Boolean(aiKeyStatus && !aiKeyStatus.hasKey && !aiKeyStatus.skipped)}
+        initialStatus={aiKeyStatus}
+        onClose={() => setShowByokModal(false)}
+        onSaved={(next) => setAiKeyStatus(next)}
+      />
     </div>
   )
 }

@@ -6,6 +6,7 @@ import { useRouter } from 'next/navigation'
 import { Loader2, LogOut, Check, Target, CheckCircle2, Mail, Globe } from 'lucide-react'
 import AppNav from '@/components/AppNav'
 import LanguageSelector from '@/components/LanguageSelector'
+import ByokSetupCard from '@/components/ByokSetupCard'
 import { useTranslation } from '@/lib/LanguageContext'
 
 const LEARNING_STYLES = [
@@ -128,6 +129,9 @@ export default function ProfilePage() {
               </div>
               <LanguageSelector variant="card" />
             </div>
+
+            {/* Personal AI API Key (BYOK) */}
+            <ByokSetupCard />
 
             {/* Edit */}
             <div className="glass rounded-2xl p-6 space-y-5">
