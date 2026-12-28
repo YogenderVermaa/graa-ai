@@ -16,6 +16,10 @@ model User {
   learningStyle   String?
   language        String           @default("en")
   primaryLanguage String?
+  aiProvider      String?
+  aiApiKeyEnc     String?
+  aiKeyHint       String?
+  aiKeySkipped    Boolean          @default(false)
   role            UserRole         @default(USER)
   goals           Goal[]
   roadmapRequests RoadmapRequest[]
